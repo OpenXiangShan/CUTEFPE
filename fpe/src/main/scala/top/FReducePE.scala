@@ -182,44 +182,35 @@ class FReducePE(implicit p: Parameters) extends CuteFpeModule {
   })
 
   val core = Module(new FReduceCore)
-  core.io.AVector.bits := io.AVector.bits
-  core.io.AVector.valid := io.AVector.valid
-  io.AVector.ready := core.io.AVector.ready
-  core.io.BVector.bits := io.BVector.bits
-  core.io.BVector.valid := io.BVector.valid
-  io.BVector.ready := core.io.BVector.ready
-  core.io.CAdd.bits := io.CAdd.bits
-  core.io.CAdd.valid := io.CAdd.valid
-  io.CAdd.ready := core.io.CAdd.ready
+  // This input stage and the nine core stages preserve the even ACC bank phase.
+  val inputValid = RegInit(false.B)
+  val allowInput = !inputValid || core.io.AVector.ready
+  val scalePresent = io.AScale.zip(io.BScale).map { case (a, b) =>
+    a.valid && b.valid
+  }.getOrElse(false.B)
+  val complete = io.AVector.valid && io.BVector.valid && io.CAdd.valid &&
+    (!FpeOpcode.requiresScale(io.opcode) || scalePresent)
+  val capture = allowInput && complete
 
-  core.io.AScale.bits := io.AScale.map(_.bits).getOrElse(0.U(scaleBusWidth.W))
-  core.io.AScale.valid := io.AScale.map(_.valid).getOrElse(false.B)
-  core.io.BScale.bits := io.BScale.map(_.bits).getOrElse(0.U(scaleBusWidth.W))
-  core.io.BScale.valid := io.BScale.map(_.valid).getOrElse(false.B)
-  io.AScale.foreach(_.ready := core.io.AScale.ready)
-  io.BScale.foreach(_.ready := core.io.BScale.ready)
+  when(allowInput) { inputValid := complete }
+  io.AVector.ready := allowInput
+  io.BVector.ready := allowInput
+  io.CAdd.ready := allowInput
+  io.AScale.foreach(_.ready := allowInput)
+  io.BScale.foreach(_.ready := allowInput)
 
-  core.io.opcode := Cat(0.U(1.W), io.opcode)
-
-  // TODO: Move this compatibility concern into CMatrixReg once it can safely
-  // schedule a same-bank C read and result write in one cycle.  The deeper
-  // FPE pipeline changes the addr[0] phase between those two streams by an
-  // odd number of cycles.  This elastic result register restores the legacy
-  // parity phase without changing the internal pipe0 through pipe8 datapath.
-  val OutputResRegValid = RegInit(false.B)
-  val OutputResReg = Reg(UInt(ResultWidth.W))
-  val OutputResRegAllowIn = !OutputResRegValid || io.DResult.ready
-
-  core.io.DResult.ready := OutputResRegAllowIn
-  when(OutputResRegAllowIn) {
-    OutputResRegValid := core.io.DResult.valid
-    when(core.io.DResult.valid) {
-      OutputResReg := core.io.DResult.bits
-    }
-  }
-
-  io.DResult.valid := OutputResRegValid
-  io.DResult.bits := OutputResReg
+  core.io.AVector.valid := inputValid
+  core.io.BVector.valid := inputValid
+  core.io.CAdd.valid := inputValid
+  core.io.AScale.valid := inputValid
+  core.io.BScale.valid := inputValid
+  core.io.AVector.bits := RegEnable(io.AVector.bits, capture)
+  core.io.BVector.bits := RegEnable(io.BVector.bits, capture)
+  core.io.CAdd.bits := RegEnable(io.CAdd.bits, capture)
+  core.io.AScale.bits := io.AScale.map(s => RegEnable(s.bits, capture)).getOrElse(0.U)
+  core.io.BScale.bits := io.BScale.map(s => RegEnable(s.bits, capture)).getOrElse(0.U)
+  core.io.opcode := RegEnable(io.opcode, capture)
+  io.DResult <> core.io.DResult
 }
 
 class top(implicit p: Parameters) extends FReducePE {}

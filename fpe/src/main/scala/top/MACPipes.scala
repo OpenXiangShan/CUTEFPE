@@ -81,17 +81,14 @@ object FpeArithmetic {
   private def mulLow(a: UInt, b: UInt, width: Int): UInt = truncU(a * b, width)
 
   /** Mirrors decode_sig + sig_mul + product_sum for one 32-bit lane. */
-  def mulLane(
+  def partialProducts(
       a8: Vec[UInt],
       a4: Vec[UInt],
       b4: Vec[UInt],
       b8: Vec[UInt],
       expE6: Vec[UInt],
-      sign: UInt,
       flags: FpeDecodeFlags
-  ): FpeMulResult = {
-    val out = Wire(new FpeMulResult)
-    out := 0.U.asTypeOf(out)
+  ): Vec[FpePartialProducts] = {
 
     val a84 = Wire(Vec(2, UInt(8.W)))
     val a88 = Wire(Vec(2, UInt(8.W)))
@@ -150,26 +147,21 @@ object FpeArithmetic {
         Mux(flags.lowPrecision, lowB44, Mux(flags.intFp4, intB44, 0.U(4.W))))
     }
 
-    val product00 = mulLow(a84(0), b84(0), 12)
-    val product01 = mulLow(a48(0), b48(0), 12)
-    val product10 = mulLow(a88(0), b88(0), 16)
-    val product11 = mulLow(a44(0), b44(0), 8)
-    val product20 = mulLow(a84(1), b84(1), 12)
-    val product21 = mulLow(a48(1), b48(1), 12)
-    val product30 = mulLow(a88(1), b88(1), 16)
-    val product31 = mulLow(a44(1), b44(1), 8)
+    VecInit((0 until 2).map { half =>
+      val products = Wire(new FpePartialProducts)
+      products.p00 := mulLow(a84(half), b84(half), 12)
+      products.p01 := mulLow(a48(half), b48(half), 12)
+      products.p10 := mulLow(a88(half), b88(half), 16)
+      products.p11 := mulLow(a44(half), b44(half), 8)
+      products
+    })
+  }
 
+  def packLane(partials: Vec[FpePartialProducts], sign: UInt, expE6: Vec[UInt],
+      flags: FpeDecodeFlags): FpeMulResult = {
+    val out = Wire(new FpeMulResult)
     def intFpProduct(product: UInt, signBit: Bool): SInt =
       signedMagnitude(product(7, 0), signBit, 9)
-
-    val int00 = intFpProduct(product00, sign(0))
-    val int01 = intFpProduct(product01, sign(1))
-    val int10 = intFpProduct(product10, sign(2))
-    val int11 = intFpProduct(product11, sign(3))
-    val int20 = intFpProduct(product20, sign(4))
-    val int21 = intFpProduct(product21, sign(5))
-    val int30 = intFpProduct(product30, sign(6))
-    val int31 = intFpProduct(product31, sign(7))
 
     def packProduct(
         p00: UInt,
@@ -199,16 +191,16 @@ object FpeArithmetic {
       (packed, expOut0, expOut1, samH)
     }
 
-    val first = packProduct(product00, product01, product10, product11,
-      int00, int01, int10, int11, expE6(0), expE6(1))
-    val second = packProduct(product20, product21, product30, product31,
-      int20, int21, int30, int31, expE6(2), expE6(3))
-    out.product(0) := first._1
-    out.product(1) := second._1
-    out.expE6(0) := first._2
-    out.expE6(1) := first._3
-    out.expE6(2) := second._2
-    out.expE6(3) := second._3
+    for (half <- 0 until 2) {
+      val p = partials(half)
+      val (product, exp0, exp1, _) = packProduct(p.p00, p.p01, p.p10, p.p11,
+        intFpProduct(p.p00, sign(4 * half)), intFpProduct(p.p01, sign(4 * half + 1)),
+        intFpProduct(p.p10, sign(4 * half + 2)), intFpProduct(p.p11, sign(4 * half + 3)),
+        expE6(2 * half), expE6(2 * half + 1))
+      out.product(half) := product
+      out.expE6(2 * half) := exp0
+      out.expE6(2 * half + 1) := exp1
+    }
     out
   }
 }
@@ -353,11 +345,10 @@ class FReduceMACPipe1(implicit p: Parameters) extends CuteFpeModule {
   io.out.bias := FpeArithmetic.bias(io.in.opcode)
 
   for (lane <- 0 until laneNum) {
-    val multiply = FpeArithmetic.mulLane(io.in.a8(lane), io.in.a4(lane), io.in.b4(lane),
-      io.in.b8(lane), io.in.expE6(lane), io.in.vec8Sign(lane), io.in.flags)
-    io.out.product(lane) := multiply.product
-    io.out.expE6(lane) := multiply.expE6
-    io.out.vec4Sign(lane) := io.in.vec8Sign(lane)(3, 0)
+    io.out.partials(lane) := FpeArithmetic.partialProducts(io.in.a8(lane), io.in.a4(lane),
+      io.in.b4(lane), io.in.b8(lane), io.in.expE6(lane), io.in.flags)
+    io.out.expE6(lane) := io.in.expE6(lane)
+    io.out.vec8Sign(lane) := io.in.vec8Sign(lane)
   }
 }
 
@@ -412,7 +403,11 @@ class FReduceMACPipe2(implicit p: Parameters) extends CuteFpeModule {
   io.out.cExp := Mux(cHasExponent, cExpField, 1.U(8.W))
   io.out.cSig := cSig
   io.out.cSign := cSign
-  io.out.cZero := cZero
+  val twiceScaleBias = Mux(io.in.scaleType, 14.S(10.W), 254.S(10.W))
+  io.out.biasedCExp := Mux(cZero, (-512).S(10.W),
+    FpeArithmetic.truncS(io.out.cExp.pad(10).asSInt +& io.in.bias.pad(10), 10))
+  io.out.scaleDomainCExp := Mux(cZero, (-512).S(10.W),
+    FpeArithmetic.truncS(io.out.cExp.pad(10).asSInt - 127.S(10.W) + twiceScaleBias, 10))
   io.out.eabMax0 := eabMax(0)
   io.out.eabMax1 := eabMax(1)
   io.out.scaleMax := FpeArithmetic.maxU((0 until scaleNum).map(io.in.scaleExp(_)), 9)
@@ -429,9 +424,15 @@ class FReduceMACPipe2(implicit p: Parameters) extends CuteFpeModule {
   io.out.scaleType := io.in.scaleType
   io.out.scaleExp := io.in.scaleExp
   io.out.scaleSig := io.in.scaleSig
-  io.out.product := io.in.product
-  io.out.expE6 := io.in.expE6
-  io.out.vec4Sign := io.in.vec4Sign
+  io.out.scaledEabMax0 := FpeArithmetic.truncS(io.out.eabMax0.pad(10).asSInt +& io.out.scaleExpS0.pad(10), 10)
+  io.out.scaledEabMax1 := FpeArithmetic.truncS(io.out.eabMax1.pad(10).asSInt +& io.out.scaleExpS1.pad(10), 10)
+  for (lane <- 0 until laneNum) {
+    val packed = FpeArithmetic.packLane(io.in.partials(lane), io.in.vec8Sign(lane),
+      io.in.expE6(lane), io.in.flags)
+    io.out.product(lane) := packed.product
+    io.out.expE6(lane) := packed.expE6
+    io.out.vec4Sign(lane) := io.in.vec8Sign(lane)(3, 0)
+  }
 }
 
 /** Form shift plans for the two exponent blocks in pipe3. */
@@ -448,8 +449,7 @@ class FReduceMACPipe3(implicit p: Parameters) extends CuteFpeModule {
   val thresholdMx = io.in.thresholdMxIntFp4Enable && io.in.scaleMax < 115.U(9.W)
   val scaleBias = Mux(io.in.scaleType, 7.S(10.W), 127.S(10.W))
   val twiceScaleBias = FpeArithmetic.truncS(scaleBias << 1, 10)
-  val cExpTemp = Mux(io.in.cZero, "h200".U(10.W).asSInt,
-    FpeArithmetic.truncS(io.in.cExp.pad(10).asSInt - 127.S(10.W) + twiceScaleBias, 10))
+  val cExpTemp = io.in.scaleDomainCExp
   val scaleMaxTemp = FpeArithmetic.truncS(
     io.in.scaleMax.pad(10).asSInt - twiceScaleBias + 127.S(10.W), 10)
   val cDominatesScale = cExpTemp > io.in.scaleMax.pad(10).asSInt || !io.in.scaleMax.orR
@@ -460,18 +460,27 @@ class FReduceMACPipe3(implicit p: Parameters) extends CuteFpeModule {
 
   val thresholdNormal = io.in.thresholdNormalExp0.asSInt > io.in.eabMax0.pad(10).asSInt &&
     io.in.thresholdNormalExp1.asSInt > io.in.eabMax1.pad(10).asSInt
-  val eabMaxS0 = FpeArithmetic.truncS(
-    io.in.eabMax0.pad(10).asSInt +& io.in.scaleExpS0.pad(10), 10)
-  val eabMaxS1 = FpeArithmetic.truncS(
-    io.in.eabMax1.pad(10).asSInt +& io.in.scaleExpS1.pad(10), 10)
-  val eabMaxS = Mux(eabMaxS0 > eabMaxS1, eabMaxS0, eabMaxS1)
-  val cTemp = Mux(io.in.cZero, "h200".U(10.W).asSInt,
-    FpeArithmetic.truncS(io.in.cExp.pad(10).asSInt +& io.in.bias.pad(10), 10))
-  val eMaxShift = Mux(cTemp < eabMaxS || thresholdNormal, eabMaxS, cTemp)
-  val eMaxShift0 = Mux(thresholdNormal, io.in.thresholdNormalExp0,
-    FpeArithmetic.truncS(eMaxShift - io.in.scaleExpS0.pad(10), 10).asUInt)
-  val eMaxShift1 = Mux(thresholdNormal, io.in.thresholdNormalExp1,
-    FpeArithmetic.truncS(eMaxShift - io.in.scaleExpS1.pad(10), 10).asUInt)
+  val max0 = io.in.scaledEabMax0
+  val max1 = io.in.scaledEabMax1
+  val cTemp = io.in.biasedCExp
+  val block0Wins = max0 > max1
+  val useC = cTemp >= max0 && cTemp >= max1
+  val eabMaxS = Mux(block0Wins, max0, max1)
+  val eMaxShift = Mux(useC, cTemp, eabMaxS)
+
+  // Compare all three candidates in parallel with undoing each block's scale.
+  // The local candidate simplifies exactly modulo 2^10 to its unscaled maximum.
+  val selectC = !thresholdNormal && useC
+  val select0 = !thresholdNormal && !useC && block0Wins
+  val select1 = !thresholdNormal && !useC && !block0Wins
+  def shiftBase(threshold: UInt, scale: SInt, local: UInt, other: SInt,
+                selectLocal: Bool, selectOther: Bool): UInt =
+    Mux1H(Seq(thresholdNormal -> threshold, selectC -> (cTemp - scale.pad(10)).asUInt,
+      selectLocal -> local.pad(10), selectOther -> (other - scale.pad(10)).asUInt))
+  val eMaxShift0 = shiftBase(io.in.thresholdNormalExp0, io.in.scaleExpS0,
+    io.in.eabMax0, max1, select0, select1)
+  val eMaxShift1 = shiftBase(io.in.thresholdNormalExp1, io.in.scaleExpS1,
+    io.in.eabMax1, max0, select1, select0)
   val cShiftRaw = FpeArithmetic.truncU(eabMaxS.asUInt - cTemp.asUInt, 10)
 
   io.out := 0.U.asTypeOf(io.out)
@@ -523,6 +532,10 @@ class FReduceMACPipe3(implicit p: Parameters) extends CuteFpeModule {
   io.out.cSign := io.in.cSign
   io.out.scaleSig := io.in.scaleSig
   io.out.product := io.in.product
+  for (pair <- 0 until laneNum / 2) {
+    val signs = Cat(io.in.vec4Sign(2 * pair), io.in.vec4Sign(2 * pair + 1))
+    io.out.negateCount(pair) := Mux(io.in.flags.int4 || io.in.flags.mxIntFp4, 0.U, PopCount(signs))
+  }
   io.out.vec4Sign := io.in.vec4Sign
   io.out.flags := io.in.flags
 }
@@ -538,7 +551,7 @@ class FReduceMACPipe4(implicit p: Parameters) extends CuteFpeModule {
     val out = Output(new FPipe4Result)
   })
 
-  val laneSums = (0 until laneNum).map { lane =>
+  val laneTerms = (0 until laneNum).map { lane =>
     val shifted = Wire(Vec(4, UInt(27.W)))
     shifted(0) := Mux(io.in.flags.highPrecision,
       FpeArithmetic.truncU(Cat(io.in.product(lane)(0), 0.U(5.W)) >> io.in.expShift(lane)(0), 27),
@@ -558,25 +571,20 @@ class FReduceMACPipe4(implicit p: Parameters) extends CuteFpeModule {
       Mux(io.in.flags.lowPrecision,
         FpeArithmetic.truncU(Cat(io.in.product(lane)(1)(20, 11), 0.U(19.W)) >> io.in.expShift(lane)(3), 27),
         Cat(0.U(11.W), io.in.expShift(lane)(3), io.in.product(lane)(1)(21, 11))))
-    val signed = (0 until 4).map { index =>
-      val mxValue = FpeArithmetic.sext(shifted(index)(9, 0), 10, 28).asSInt
-      val magnitude = Cat(0.U(1.W), shifted(index)).asSInt
-      val signedMagnitude = FpeArithmetic.truncS(
-        Mux(io.in.vec4Sign(lane)(index), -magnitude, magnitude), 28)
-      // Pipe3 in the SV design extends this control to ordinary INT4 before
-      // entering sign_shift: product_sum has already packed signed 11-bit
-      // partial sums for every INT/FP4 format.  The Scale control remains
-      // limited to MX/NV and MXINT4 elsewhere; only this sign extension must
-      // include the non-Scale INT4 opcodes.
-      Mux(io.in.flags.int4 || io.in.flags.mxIntFp4, mxValue, signedMagnitude)
+    (0 until 4).map { index =>
+      val mxValue = FpeArithmetic.sext(shifted(index)(9, 0), 10, 28)
+      val magnitude = Cat(0.U(1.W), shifted(index))
+      val onesComplement = magnitude ^ Fill(28, io.in.vec4Sign(lane)(index))
+      Mux(io.in.flags.int4 || io.in.flags.mxIntFp4, mxValue, onesComplement).asSInt
     }
-    FpeArithmetic.sumS(signed, 30)
   }
 
   io.out := 0.U.asTypeOf(io.out)
   for (index <- 0 until p4Add0OutNum) {
-    io.out.signAfterAdd0(index) := FpeArithmetic.sumS(
-      laneSums.slice(index * 2, index * 2 + 2), add0Width)
+    // Each negated magnitude contributes ~x and one unit. Sum all eight
+    // terms with the registered unit count to avoid a negator on each shifter.
+    val terms = laneTerms(2 * index) ++ laneTerms(2 * index + 1)
+    io.out.signAfterAdd0(index) := FpeArithmetic.sumS(terms :+ io.in.negateCount(index).zext, add0Width)
   }
   io.out.blockMax := io.in.blockMax
   io.out.blockShift := io.in.blockShift

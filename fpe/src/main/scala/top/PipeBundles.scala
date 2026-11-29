@@ -32,6 +32,14 @@ class FPipe0Result(implicit p: Parameters) extends CuteFpeBundle {
   val vec8Sign = Vec(laneNum, UInt(8.W))
 }
 
+// Per half-lane, before the format-dependent signed sums and packing.
+class FpePartialProducts extends Bundle {
+  val p00 = UInt(12.W)
+  val p01 = UInt(12.W)
+  val p10 = UInt(16.W)
+  val p11 = UInt(8.W)
+}
+
 class FPipe1Result(implicit p: Parameters) extends CuteFpeBundle {
   private val laneNum = ReduceWidth / 32
   private val blockNum = laneNum / 2
@@ -48,7 +56,7 @@ class FPipe1Result(implicit p: Parameters) extends CuteFpeBundle {
   val bias = SInt(8.W)
   val scaleExp = Vec(scaleNum, UInt(9.W))
   val scaleSig = Vec(scaleNum, UInt(8.W))
-  val product = Vec(laneNum, Vec(2, UInt(22.W)))
+  val partials = Vec(laneNum, Vec(2, new FpePartialProducts))
   val expE6 = Vec(laneNum, Vec(4, UInt(6.W)))
   // Pipe1 preserves the partial comparison state consumed by Pipe2.  The
   // first index selects the lane block and the second selects exponent stream.
@@ -56,7 +64,7 @@ class FPipe1Result(implicit p: Parameters) extends CuteFpeBundle {
   val remainingE3 = Vec(2, Vec(2, Vec(3, UInt(blockNum.W))))
   val e3Max = Vec(2, Vec(2, UInt(3.W)))
   val e6Max = Vec(2, Vec(2, UInt(6.W)))
-  val vec4Sign = Vec(laneNum, UInt(4.W))
+  val vec8Sign = Vec(laneNum, UInt(8.W))
 }
 
 class FPipe2Result(implicit p: Parameters) extends CuteFpeBundle {
@@ -66,9 +74,12 @@ class FPipe2Result(implicit p: Parameters) extends CuteFpeBundle {
   val cExp = UInt(8.W)
   val cSig = UInt(32.W)
   val cSign = Bool()
-  val cZero = Bool()
+  val biasedCExp = SInt(10.W)
+  val scaleDomainCExp = SInt(10.W)
   val eabMax0 = UInt(9.W)
   val eabMax1 = UInt(9.W)
+  val scaledEabMax0 = SInt(10.W)
+  val scaledEabMax1 = SInt(10.W)
   val scaleMax = UInt(9.W)
   val thresholdMxIntFp4Enable = Bool()
   val thresholdNormalExp0 = UInt(10.W)
@@ -105,6 +116,7 @@ class FPipe3Result(implicit p: Parameters) extends CuteFpeBundle {
   val cSign = Bool()
   val scaleSig = Vec(scaleNum, UInt(8.W))
   val product = Vec(laneNum, Vec(2, UInt(22.W)))
+  val negateCount = Vec(laneNum / 2, UInt(4.W))
   val vec4Sign = Vec(laneNum, UInt(4.W))
   val flags = new FpeDecodeFlags
 }
