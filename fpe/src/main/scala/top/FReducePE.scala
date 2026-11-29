@@ -68,7 +68,7 @@ class FReduceCore(implicit p: Parameters) extends CuteFpeModule {
   Pipe1ResRegAllowIn := !PipeResRegValid(1) || Pipe2ResRegAllowIn
   InReady := !PipeResRegValid(0) || Pipe1ResRegAllowIn
 
-  val scaleRequired = FpeOpcode.requiresScale(io.opcode)
+  val scaleRequired = FpeOpcode.requiresScale(io.opcode, cuteFpeConfig)
   val inputValid = io.AVector.valid && io.BVector.valid && io.CAdd.valid &&
     (!scaleRequired || (io.AScale.valid && io.BScale.valid))
 
@@ -159,6 +159,30 @@ class FReduceCore(implicit p: Parameters) extends CuteFpeModule {
     }
   }
 
+  if (DEBUG_FP8 || DEBUG_FP4) {
+    val fp8 = io.opcode === FpeOpcode.Fp8e4m3F32 || io.opcode === FpeOpcode.Fp8e5m2F32 ||
+      (cuteFpeConfig.enableMxfp8Fp32.B &&
+        (io.opcode === FpeOpcode.Mxfp8e4m3F32 || io.opcode === FpeOpcode.Mxfp8e5m2F32))
+    val fp4 = (cuteFpeConfig.enableNvfp4Fp32.B && io.opcode === FpeOpcode.Nvfp4F32) ||
+      (cuteFpeConfig.enableMxfp4Fp32.B && io.opcode === FpeOpcode.Mxfp4F32)
+    val trace = (DEBUG_FP8.B && fp8) || (DEBUG_FP4.B && fp4)
+    val advance = Seq(InReady, Pipe1ResRegAllowIn, Pipe2ResRegAllowIn, Pipe3ResRegAllowIn,
+      Pipe4ResRegAllowIn, Pipe5ResRegAllowIn, Pipe6ResRegAllowIn, Pipe7ResRegAllowIn, Pipe8ResRegAllowIn)
+    val traced = advance.scanLeft(trace)((tag, enable) => RegEnable(tag, enable))
+    when(trace && inputValid && InReady) {
+      printf(p"FPE input op=${io.opcode} A=${Hexadecimal(io.AVector.bits)} B=${Hexadecimal(io.BVector.bits)} C=${Hexadecimal(io.CAdd.bits)} scales=${Hexadecimal(io.AScale.bits)}/${Hexadecimal(io.BScale.bits)}\n")
+    }
+    when(traced(3) && PipeResRegValid(2) && Pipe3ResRegAllowIn) {
+      printf(p"FPE P2 lane0 product=${Hexadecimal(Pipe2ResReg.product(0).asUInt)} exp=${Hexadecimal(Pipe2ResReg.expE6(0).asUInt)}\n")
+    }
+    when(traced(6) && PipeResRegValid(5) && Pipe6ResRegAllowIn) {
+      printf(p"FPE P5 sum=${Hexadecimal(Pipe5ResReg.signAfterAdd1.asUInt)} blockSum=${Hexadecimal(Pipe5ResReg.blockSigAfterShift.asUInt)}\n")
+    }
+    when(traced(9) && PipeResRegValid(8) && io.DResult.ready) {
+      printf(p"FPE result=${Hexadecimal(Pipe8ResReg.result)}\n")
+    }
+  }
+
   io.DResult.valid := PipeResRegValid(8)
   io.DResult.bits := Pipe8ResReg.result
 }
@@ -189,7 +213,7 @@ class FReducePE(implicit p: Parameters) extends CuteFpeModule {
     a.valid && b.valid
   }.getOrElse(false.B)
   val complete = io.AVector.valid && io.BVector.valid && io.CAdd.valid &&
-    (!FpeOpcode.requiresScale(io.opcode) || scalePresent)
+    (!FpeOpcode.requiresScale(io.opcode, cuteFpeConfig) || scalePresent)
   val capture = allowInput && complete
 
   when(allowInput) { inputValid := complete }

@@ -10,7 +10,7 @@ import chisel3.util._
   * Chisel helpers preserves that dataflow while avoiding a forest of tiny
   * single-purpose Modules for every 32-bit lane.
   */
-object FVecDecoder {
+class FVecDecoder(config: CuteFpeConfig) {
   private def low(value: UInt, width: Int): UInt = value.pad(width)(width - 1, 0)
 
   private def byte(value: UInt, index: Int): UInt =
@@ -22,19 +22,16 @@ object FVecDecoder {
   def flags(opcode: UInt): FpeDecodeFlags = {
     val out = Wire(new FpeDecodeFlags)
     out := 0.U.asTypeOf(out)
-    val isInt8 = opcode === FpeOpcode.I8I8I32 || opcode === FpeOpcode.I8U8I32 ||
-      opcode === FpeOpcode.U8I8I32 || opcode === FpeOpcode.U8U8I32
+    val isInt8 = config.enableInt8Int32.B && (opcode === FpeOpcode.I8I8I32 || opcode === FpeOpcode.I8U8I32 ||
+      opcode === FpeOpcode.U8I8I32 || opcode === FpeOpcode.U8U8I32)
     val isInt4 = opcode === FpeOpcode.I4I4I32 || opcode === FpeOpcode.I4U4I32 ||
       opcode === FpeOpcode.U4I4I32 || opcode === FpeOpcode.U4U4I32
-    val isMxNvFp4 = opcode === FpeOpcode.Nvfp4F32 || opcode === FpeOpcode.Mxfp4F32
+    val isMxNvFp4 = (config.enableNvfp4Fp32.B && opcode === FpeOpcode.Nvfp4F32) ||
+      (config.enableMxfp4Fp32.B && opcode === FpeOpcode.Mxfp4F32)
     val isMxInt4 = opcode === FpeOpcode.Mxint4F32
 
-    out.highPrecision := opcode === FpeOpcode.TF32TF32F32 ||
-      opcode === FpeOpcode.BF16BF16F32 || opcode === FpeOpcode.F16F16F32
-    out.lowPrecision := opcode === FpeOpcode.Mxfp8e5m2F32 ||
-      opcode === FpeOpcode.Fp8e5m2F32 || opcode === FpeOpcode.Mxfp6e3m2F32 ||
-      opcode === FpeOpcode.Mxfp8e4m3F32 || opcode === FpeOpcode.Fp8e4m3F32 ||
-      opcode === FpeOpcode.Mxfp6e2m3F32
+    out.highPrecision := isTf32(opcode) || isBf16(opcode) || isFp16(opcode)
+    out.lowPrecision := isE5(opcode) || isE4(opcode) || isE3(opcode) || isE2(opcode)
     out.mxNvFp4 := isMxNvFp4
     out.int8 := isInt8
     out.int4 := isInt4
@@ -44,23 +41,23 @@ object FVecDecoder {
     out
   }
 
-  private def isTf32(opcode: UInt): Bool = opcode === FpeOpcode.TF32TF32F32
+  private def isTf32(opcode: UInt): Bool = config.enableTf32Fp32.B && opcode === FpeOpcode.TF32TF32F32
   private def isBf16(opcode: UInt): Bool = opcode === FpeOpcode.BF16BF16F32
-  private def isFp16(opcode: UInt): Bool = opcode === FpeOpcode.F16F16F32
+  private def isFp16(opcode: UInt): Bool = config.enableFp16Fp32.B && opcode === FpeOpcode.F16F16F32
   private def isE5(opcode: UInt): Bool =
-    opcode === FpeOpcode.Mxfp8e5m2F32 || opcode === FpeOpcode.Fp8e5m2F32
+    (config.enableMxfp8Fp32.B && opcode === FpeOpcode.Mxfp8e5m2F32) || opcode === FpeOpcode.Fp8e5m2F32
   private def isE4(opcode: UInt): Bool =
-    opcode === FpeOpcode.Mxfp8e4m3F32 || opcode === FpeOpcode.Fp8e4m3F32
+    (config.enableMxfp8Fp32.B && opcode === FpeOpcode.Mxfp8e4m3F32) || opcode === FpeOpcode.Fp8e4m3F32
   private def isE3(opcode: UInt): Bool = opcode === FpeOpcode.Mxfp6e3m2F32
   private def isE2(opcode: UInt): Bool = opcode === FpeOpcode.Mxfp6e2m3F32
 
   private def signedA(opcode: UInt): Bool =
-    opcode === FpeOpcode.I8I8I32 || opcode === FpeOpcode.I8U8I32 ||
+    (config.enableInt8Int32.B && (opcode === FpeOpcode.I8I8I32 || opcode === FpeOpcode.I8U8I32)) ||
       opcode === FpeOpcode.I4I4I32 || opcode === FpeOpcode.I4U4I32 ||
       opcode === FpeOpcode.Mxint4F32
 
   private def signedB(opcode: UInt): Bool =
-    opcode === FpeOpcode.I8I8I32 || opcode === FpeOpcode.U8I8I32 ||
+    (config.enableInt8Int32.B && (opcode === FpeOpcode.I8I8I32 || opcode === FpeOpcode.U8I8I32)) ||
       opcode === FpeOpcode.I4I4I32 || opcode === FpeOpcode.U4I4I32 ||
       opcode === FpeOpcode.Mxint4F32
 
@@ -403,7 +400,8 @@ object FVecDecoder {
     }
     val fp8AllZero = !fp8NonZero.asUInt.orR
     val fp6AllZero = !fp6NonZero.asUInt.orR
-    out.mxFp86AllZero := Mux(opcode === FpeOpcode.Mxfp8e4m3F32 || opcode === FpeOpcode.Mxfp8e5m2F32,
+    out.mxFp86AllZero := Mux(config.enableMxfp8Fp32.B &&
+      (opcode === FpeOpcode.Mxfp8e4m3F32 || opcode === FpeOpcode.Mxfp8e5m2F32),
       fp8AllZero, fp6AllZero)
 
     val fp4ANz = Wire(Vec(8, Bool()))

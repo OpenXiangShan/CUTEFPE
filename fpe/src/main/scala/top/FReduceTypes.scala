@@ -52,15 +52,16 @@ object FpeOpcode {
   val U4U4I32      = op(18)
   val Mxint4F32    = op(19)
 
-  def isMxfp8OrFp6(opcode: UInt): Bool =
-    opcode === Mxfp8e4m3F32 || opcode === Mxfp8e5m2F32 ||
+  def isMxfp8OrFp6(opcode: UInt, config: CuteFpeConfig): Bool =
+    (config.enableMxfp8Fp32.B && (opcode === Mxfp8e4m3F32 || opcode === Mxfp8e5m2F32)) ||
       opcode === Mxfp6e3m2F32 || opcode === Mxfp6e2m3F32
 
-  def isMxIntFp4(opcode: UInt): Bool =
-    opcode === Nvfp4F32 || opcode === Mxfp4F32 || opcode === Mxint4F32
+  def isMxIntFp4(opcode: UInt, config: CuteFpeConfig): Bool =
+    (config.enableNvfp4Fp32.B && opcode === Nvfp4F32) ||
+      (config.enableMxfp4Fp32.B && opcode === Mxfp4F32) || opcode === Mxint4F32
 
-  def requiresScale(opcode: UInt): Bool =
-    isMxfp8OrFp6(opcode) || isMxIntFp4(opcode)
+  def requiresScale(opcode: UInt, config: CuteFpeConfig): Bool =
+    isMxfp8OrFp6(opcode, config) || isMxIntFp4(opcode, config)
 }
 
 /** Common complete decode controls which cross the first two pipeline cuts. */
