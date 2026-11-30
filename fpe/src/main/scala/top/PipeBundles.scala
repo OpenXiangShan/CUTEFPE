@@ -20,7 +20,7 @@ class FPipe0Result(implicit p: Parameters) extends CuteFpeBundle {
   val nan = Bool()
   val pInf = Bool()
   val nInf = Bool()
-  val opcode = UInt(4.W)
+  val opcode = UInt(FpeOp.Width.W)
   val flags = new FpeDecodeFlags
   val a8 = Vec(laneNum, Vec(2, UInt(8.W)))
   val a4 = Vec(laneNum, Vec(2, UInt(4.W)))

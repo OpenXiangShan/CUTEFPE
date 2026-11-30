@@ -11,6 +11,8 @@ import chisel3.util._
   * single-purpose Modules for every 32-bit lane.
   */
 class FVecDecoder(config: CuteFpeConfig) {
+  import FpeOp._
+
   private def low(value: UInt, width: Int): UInt = value.pad(width)(width - 1, 0)
 
   private def byte(value: UInt, index: Int): UInt =
@@ -22,13 +24,10 @@ class FVecDecoder(config: CuteFpeConfig) {
   def flags(opcode: UInt): FpeDecodeFlags = {
     val out = Wire(new FpeDecodeFlags)
     out := 0.U.asTypeOf(out)
-    val isInt8 = config.enableInt8Int32.B && (opcode === FpeOpcode.I8I8I32 || opcode === FpeOpcode.I8U8I32 ||
-      opcode === FpeOpcode.U8I8I32 || opcode === FpeOpcode.U8U8I32)
-    val isInt4 = opcode === FpeOpcode.I4I4I32 || opcode === FpeOpcode.I4U4I32 ||
-      opcode === FpeOpcode.U4I4I32 || opcode === FpeOpcode.U4U4I32
-    val isMxNvFp4 = (config.enableNvfp4Fp32.B && opcode === FpeOpcode.Nvfp4F32) ||
-      (config.enableMxfp4Fp32.B && opcode === FpeOpcode.Mxfp4F32)
-    val isMxInt4 = opcode === FpeOpcode.Mxint4F32
+    val isInt8 = config.matches(opcode, Int8)
+    val isInt4 = config.matches(opcode, Int4)
+    val isMxNvFp4 = config.is(opcode, Nvfp4F32, Mxfp4F32)
+    val isMxInt4 = config.is(opcode, Mxint4F32)
 
     out.highPrecision := isTf32(opcode) || isBf16(opcode) || isFp16(opcode)
     out.lowPrecision := isE5(opcode) || isE4(opcode) || isE3(opcode) || isE2(opcode)
@@ -41,25 +40,19 @@ class FVecDecoder(config: CuteFpeConfig) {
     out
   }
 
-  private def isTf32(opcode: UInt): Bool = config.enableTf32Fp32.B && opcode === FpeOpcode.TF32TF32F32
-  private def isBf16(opcode: UInt): Bool = opcode === FpeOpcode.BF16BF16F32
-  private def isFp16(opcode: UInt): Bool = config.enableFp16Fp32.B && opcode === FpeOpcode.F16F16F32
-  private def isE5(opcode: UInt): Bool =
-    (config.enableMxfp8Fp32.B && opcode === FpeOpcode.Mxfp8e5m2F32) || opcode === FpeOpcode.Fp8e5m2F32
-  private def isE4(opcode: UInt): Bool =
-    (config.enableMxfp8Fp32.B && opcode === FpeOpcode.Mxfp8e4m3F32) || opcode === FpeOpcode.Fp8e4m3F32
-  private def isE3(opcode: UInt): Bool = opcode === FpeOpcode.Mxfp6e3m2F32
-  private def isE2(opcode: UInt): Bool = opcode === FpeOpcode.Mxfp6e2m3F32
+  private def isTf32(opcode: UInt): Bool = config.is(opcode, TF32TF32F32)
+  private def isBf16(opcode: UInt): Bool = config.is(opcode, BF16BF16F32)
+  private def isFp16(opcode: UInt): Bool = config.is(opcode, F16F16F32)
+  private def isE5(opcode: UInt): Bool = config.is(opcode, Mxfp8e5m2F32, Fp8e5m2F32)
+  private def isE4(opcode: UInt): Bool = config.is(opcode, Mxfp8e4m3F32, Fp8e4m3F32)
+  private def isE3(opcode: UInt): Bool = config.is(opcode, Mxfp6e3m2F32)
+  private def isE2(opcode: UInt): Bool = config.is(opcode, Mxfp6e2m3F32)
 
   private def signedA(opcode: UInt): Bool =
-    (config.enableInt8Int32.B && (opcode === FpeOpcode.I8I8I32 || opcode === FpeOpcode.I8U8I32)) ||
-      opcode === FpeOpcode.I4I4I32 || opcode === FpeOpcode.I4U4I32 ||
-      opcode === FpeOpcode.Mxint4F32
+    config.is(opcode, I8I8I32, I8U8I32, I4I4I32, I4U4I32, Mxint4F32)
 
   private def signedB(opcode: UInt): Bool =
-    (config.enableInt8Int32.B && (opcode === FpeOpcode.I8I8I32 || opcode === FpeOpcode.U8I8I32)) ||
-      opcode === FpeOpcode.I4I4I32 || opcode === FpeOpcode.U4I4I32 ||
-      opcode === FpeOpcode.Mxint4F32
+    config.is(opcode, I8I8I32, U8I8I32, I4I4I32, U4I4I32, Mxint4F32)
 
   private def absWhenSigned(value: UInt, signed: Bool): UInt = {
     val magnitude = low(~value + 1.U, value.getWidth)
@@ -400,9 +393,7 @@ class FVecDecoder(config: CuteFpeConfig) {
     }
     val fp8AllZero = !fp8NonZero.asUInt.orR
     val fp6AllZero = !fp6NonZero.asUInt.orR
-    out.mxFp86AllZero := Mux(config.enableMxfp8Fp32.B &&
-      (opcode === FpeOpcode.Mxfp8e4m3F32 || opcode === FpeOpcode.Mxfp8e5m2F32),
-      fp8AllZero, fp6AllZero)
+    out.mxFp86AllZero := Mux(config.matches(opcode, MxFp8), fp8AllZero, fp6AllZero)
 
     val fp4ANz = Wire(Vec(8, Bool()))
     val fp4BNz = Wire(Vec(8, Bool()))

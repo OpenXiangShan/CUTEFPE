@@ -34,16 +34,13 @@ object FpeArithmetic {
   }
 
   def bias(opcode: UInt, config: CuteFpeConfig): SInt = {
+    import FpeOp._
     MuxCase((-127).S(8.W), Seq(
-      ((config.enableTf32Fp32.B && opcode === FpeOpcode.TF32TF32F32(3, 0)) ||
-        (opcode === FpeOpcode.BF16BF16F32(3, 0))) -> 127.S(8.W),
-      ((config.enableFp16Fp32.B && opcode === FpeOpcode.F16F16F32(3, 0)) ||
-        (config.enableMxfp8Fp32.B && opcode === FpeOpcode.Mxfp8e5m2F32(3, 0)) ||
-        (opcode === FpeOpcode.Fp8e5m2F32(3, 0))) -> (-97).S(8.W),
-      ((config.enableMxfp8Fp32.B && opcode === FpeOpcode.Mxfp8e4m3F32(3, 0)) ||
-        (opcode === FpeOpcode.Fp8e4m3F32(3, 0))) -> (-113).S(8.W),
-      (opcode === FpeOpcode.Mxfp6e3m2F32(3, 0)) -> (-121).S(8.W),
-      (opcode === FpeOpcode.Mxfp6e2m3F32(3, 0)) -> (-125).S(8.W)
+      config.is(opcode, TF32TF32F32, BF16BF16F32) -> 127.S(8.W),
+      config.is(opcode, F16F16F32, Mxfp8e5m2F32, Fp8e5m2F32) -> (-97).S(8.W),
+      config.is(opcode, Mxfp8e4m3F32, Fp8e4m3F32) -> (-113).S(8.W),
+      config.is(opcode, Mxfp6e3m2F32) -> (-121).S(8.W),
+      config.is(opcode, Mxfp6e2m3F32) -> (-125).S(8.W)
     ))
   }
 
@@ -224,7 +221,7 @@ class FReduceMACPipe0(implicit p: Parameters) extends CuteFpeModule {
     val cAdd = Input(UInt(ResultWidth.W))
     val aScale = Input(UInt(scaleBusWidth.W))
     val bScale = Input(UInt(scaleBusWidth.W))
-    val opcode = Input(UInt(FpeOpcode.Width.W))
+    val opcode = Input(UInt(FpeOp.Width.W))
     val out = Output(new FPipe0Result)
   })
 
@@ -242,7 +239,7 @@ class FReduceMACPipe0(implicit p: Parameters) extends CuteFpeModule {
   io.out.cAdd := io.cAdd
   io.out.aScale := io.aScale
   io.out.bScale := io.bScale
-  io.out.opcode := Mux(flags.int4 || flags.mxInt4, 15.U(4.W), io.opcode(3, 0))
+  io.out.opcode := io.opcode
   io.out.flags := flags
   // decodeLane performs the four-element exception reduction within one
   // 32-bit lane.  The top-level decode then applies the same reduction over
@@ -272,7 +269,7 @@ class FReduceMACPipe0(implicit p: Parameters) extends CuteFpeModule {
   for (group <- 0 until mxFp86GroupNum) {
     val allZero = decoded.slice(group * mxFp86GroupSize,
       (group + 1) * mxFp86GroupSize).map(_.mxFp86AllZero).reduce(_ && _)
-    io.out.mxFp86AllZero(group) := FpeOpcode.isMxfp8OrFp6(io.opcode, cuteFpeConfig) && allZero
+    io.out.mxFp86AllZero(group) := cuteFpeConfig.matches(io.opcode, FpeOp.MxFp8 ++ FpeOp.MxFp6) && allZero
   }
 }
 
@@ -289,8 +286,8 @@ class FReduceMACPipe1(implicit p: Parameters) extends CuteFpeModule {
     val out = Output(new FPipe1Result)
   })
 
-  val scaleType = cuteFpeConfig.enableNvfp4Fp32.B && io.in.opcode === FpeOpcode.Nvfp4F32
-  val scaleEn = FpeOpcode.isMxfp8OrFp6(io.in.opcode, cuteFpeConfig) || io.in.flags.mxIntFp4
+  val scaleType = cuteFpeConfig.is(io.in.opcode, FpeOp.Nvfp4F32)
+  val scaleEn = cuteFpeConfig.matches(io.in.opcode, FpeOp.MxFp8 ++ FpeOp.MxFp6) || io.in.flags.mxIntFp4
   val rawExp = Wire(Vec(scaleNum, UInt(9.W)))
   val rawSig = Wire(Vec(scaleNum, UInt(8.W)))
 
@@ -345,8 +342,7 @@ class FReduceMACPipe1(implicit p: Parameters) extends CuteFpeModule {
   io.out.nInf := io.in.nInf && !scaleNan
   io.out.flags := io.in.flags
   io.out.scaleType := scaleType
-  io.out.thresholdNormal := (cuteFpeConfig.enableTf32Fp32.B && io.in.opcode === FpeOpcode.TF32TF32F32(3, 0)) ||
-    io.in.opcode === FpeOpcode.BF16BF16F32(3, 0) || FpeOpcode.isMxfp8OrFp6(io.in.opcode, cuteFpeConfig)
+  io.out.thresholdNormal := cuteFpeConfig.is(io.in.opcode, FpeOp.TF32TF32F32, FpeOp.BF16BF16F32) || cuteFpeConfig.matches(io.in.opcode, FpeOp.MxFp8 ++ FpeOp.MxFp6)
   io.out.thresholdMxIntFp4 := io.in.flags.mxIntFp4 && !scaleType
   io.out.bias := FpeArithmetic.bias(io.in.opcode, cuteFpeConfig)
 

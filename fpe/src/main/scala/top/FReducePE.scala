@@ -4,11 +4,7 @@ import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config._
 
-/**
-  * Internal FPE datapath. The external FReducePE wrapper retains the legacy
-  * four-bit MatrixTE contract while this module carries the complete opcode
-  * namespace used by the pipeline.
-  */
+/** Nine elastic core stages following the MatrixTE input register. */
 class FReduceCore(implicit p: Parameters) extends CuteFpeModule {
   private val scaleBusWidth = ReduceWidth / MinDataTypeWidth / MinGroupSize * ScaleElementWidth
 
@@ -22,7 +18,7 @@ class FReduceCore(implicit p: Parameters) extends CuteFpeModule {
     val CAdd = Flipped(DecoupledIO(UInt(ResultWidth.W)))
     val AScale = Flipped(DecoupledIO(UInt(scaleBusWidth.W)))
     val BScale = Flipped(DecoupledIO(UInt(scaleBusWidth.W)))
-    val opcode = Input(UInt(FpeOpcode.Width.W))
+    val opcode = Input(UInt(FpeOp.Width.W))
     val DResult = DecoupledIO(UInt(ResultWidth.W))
   })
 
@@ -68,7 +64,7 @@ class FReduceCore(implicit p: Parameters) extends CuteFpeModule {
   Pipe1ResRegAllowIn := !PipeResRegValid(1) || Pipe2ResRegAllowIn
   InReady := !PipeResRegValid(0) || Pipe1ResRegAllowIn
 
-  val scaleRequired = FpeOpcode.requiresScale(io.opcode, cuteFpeConfig)
+  val scaleRequired = cuteFpeConfig.needsScale(io.opcode)
   val inputValid = io.AVector.valid && io.BVector.valid && io.CAdd.valid &&
     (!scaleRequired || (io.AScale.valid && io.BScale.valid))
 
@@ -160,11 +156,8 @@ class FReduceCore(implicit p: Parameters) extends CuteFpeModule {
   }
 
   if (DEBUG_FP8 || DEBUG_FP4) {
-    val fp8 = io.opcode === FpeOpcode.Fp8e4m3F32 || io.opcode === FpeOpcode.Fp8e5m2F32 ||
-      (cuteFpeConfig.enableMxfp8Fp32.B &&
-        (io.opcode === FpeOpcode.Mxfp8e4m3F32 || io.opcode === FpeOpcode.Mxfp8e5m2F32))
-    val fp4 = (cuteFpeConfig.enableNvfp4Fp32.B && io.opcode === FpeOpcode.Nvfp4F32) ||
-      (cuteFpeConfig.enableMxfp4Fp32.B && io.opcode === FpeOpcode.Mxfp4F32)
+    val fp8 = cuteFpeConfig.matches(io.opcode, FpeOp.Fp8 ++ FpeOp.MxFp8)
+    val fp4 = cuteFpeConfig.is(io.opcode, FpeOp.Nvfp4F32, FpeOp.Mxfp4F32)
     val trace = (DEBUG_FP8.B && fp8) || (DEBUG_FP4.B && fp4)
     val advance = Seq(InReady, Pipe1ResRegAllowIn, Pipe2ResRegAllowIn, Pipe3ResRegAllowIn,
       Pipe4ResRegAllowIn, Pipe5ResRegAllowIn, Pipe6ResRegAllowIn, Pipe7ResRegAllowIn, Pipe8ResRegAllowIn)
@@ -212,16 +205,27 @@ class FReducePE(implicit p: Parameters) extends CuteFpeModule {
   val scalePresent = io.AScale.zip(io.BScale).map { case (a, b) =>
     a.valid && b.valid
   }.getOrElse(false.B)
-  val complete = io.AVector.valid && io.BVector.valid && io.CAdd.valid &&
-    (!FpeOpcode.requiresScale(io.opcode, cuteFpeConfig) || scalePresent)
-  val capture = allowInput && complete
+  val operandsPresent = io.AVector.valid && io.BVector.valid && io.CAdd.valid
+  val needsScale = cuteFpeConfig.needsScale(io.opcode)
+  val legal = cuteFpeConfig.accepts(io.opcode)
+  val complete = operandsPresent && (!needsScale || scalePresent)
+  val capture = allowInput && complete && legal
 
-  when(allowInput) { inputValid := complete }
-  io.AVector.ready := allowInput
-  io.BVector.ready := allowInput
-  io.CAdd.ready := allowInput
-  io.AScale.foreach(_.ready := allowInput)
-  io.BScale.foreach(_.ready := allowInput)
+  when(allowInput && complete) { assert(legal, "Unsupported FPE operation") }
+  when(allowInput) { inputValid := complete && legal }
+  // A/B/C form the lockstep operand stream. Join both scale words atomically.
+  val noOperands = !io.AVector.valid && !io.BVector.valid && !io.CAdd.valid
+  val scaledReady = io.AScale.zip(io.BScale).map { case (a, b) =>
+    (noOperands && !a.valid && !b.valid) || (operandsPresent && scalePresent)
+  }.getOrElse(false.B)
+  val operandsReady = allowInput && (!needsScale || scaledReady)
+  io.AVector.ready := operandsReady
+  io.BVector.ready := operandsReady
+  io.CAdd.ready := operandsReady
+  io.AScale.zip(io.BScale).foreach { case (a, b) =>
+    a.ready := allowInput && needsScale && operandsPresent && b.valid
+    b.ready := allowInput && needsScale && operandsPresent && a.valid
+  }
 
   core.io.AVector.valid := inputValid
   core.io.BVector.valid := inputValid

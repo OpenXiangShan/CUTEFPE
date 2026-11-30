@@ -2,67 +2,68 @@ package cute
 
 import chisel3._
 
-object FReduceComputeType {
-    val ComputeTypeBitWidth = 4
-    val ComputeTypeUndef = 15.U(ComputeTypeBitWidth.W)
-    val I8I8I32 = 0.U(ComputeTypeBitWidth.W)
-    val F16F16F32 = 1.U(ComputeTypeBitWidth.W)
-    val BF16BF16F32 = 2.U(ComputeTypeBitWidth.W)
-    val TF32TF32F32 = 3.U(ComputeTypeBitWidth.W)
-    val I8U8I32 = 4.U(ComputeTypeBitWidth.W)
-    val U8I8I32 = 5.U(ComputeTypeBitWidth.W)
-    val U8U8I32 = 6.U(ComputeTypeBitWidth.W)
-    val Mxfp8e4m3F32 = 7.U(ComputeTypeBitWidth.W)
-    val Mxfp8e5m2F32 = 8.U(ComputeTypeBitWidth.W)
-    val Nvfp4F32 = 9.U(ComputeTypeBitWidth.W)
-    val Mxfp4F32 = 10.U(ComputeTypeBitWidth.W)
-    val Fp8e4m3F32 = 11.U(ComputeTypeBitWidth.W)
-    val Fp8e5m2F32 = 12.U(ComputeTypeBitWidth.W)
-}
-
-/**
-  * The complete opcode namespace adds seven formats beyond the old public
-  * enumeration.  Keep the four-bit object above unchanged because it is part
-  * of the public FReducePE contract.  The datapath uses this five-bit
-  * namespace internally and narrows only at the FReducePE boundary.
-  */
-object FpeOpcode {
+/** Five-bit internal operation code shared by MatrixTE and the PE. */
+object FpeOp extends Enumeration {
   val Width = 5
+  val Invalid = 31
+  val I8I8I32 = Value(0x00, "I8I8I32")
+  val I8U8I32 = Value(0x01, "I8U8I32")
+  val U8I8I32 = Value(0x02, "U8I8I32")
+  val U8U8I32 = Value(0x03, "U8U8I32")
+  val I4I4I32 = Value(0x04, "I4I4I32")
+  val I4U4I32 = Value(0x05, "I4U4I32")
+  val U4I4I32 = Value(0x06, "U4I4I32")
+  val U4U4I32 = Value(0x07, "U4U4I32")
+  val Fp8e4m3F32 = Value(0x08, "Fp8e4m3F32")
+  val Fp8e5m2F32 = Value(0x09, "Fp8e5m2F32")
+  val F16F16F32 = Value(0x0c, "F16F16F32")
+  val BF16BF16F32 = Value(0x0d, "BF16BF16F32")
+  val TF32TF32F32 = Value(0x0e, "TF32TF32F32")
+  val Mxfp8e4m3F32 = Value(0x18, "Mxfp8e4m3F32")
+  val Mxfp8e5m2F32 = Value(0x19, "Mxfp8e5m2F32")
+  val Mxfp6e3m2F32 = Value(0x1a, "Mxfp6e3m2F32")
+  val Mxfp6e2m3F32 = Value(0x1b, "Mxfp6e2m3F32")
+  val Mxfp4F32 = Value(0x1c, "Mxfp4F32")
+  val Nvfp4F32 = Value(0x1d, "Nvfp4F32")
+  val Mxint4F32 = Value(0x1e, "Mxint4F32")
 
-  private def op(value: Int): UInt = value.U(Width.W)
-
-  val I8I8I32      = op(0)
-  val F16F16F32    = op(1)
-  val BF16BF16F32  = op(2)
-  val TF32TF32F32  = op(3)
-  val I8U8I32      = op(4)
-  val U8I8I32      = op(5)
-  val U8U8I32      = op(6)
-  val Mxfp8e4m3F32 = op(7)
-  val Mxfp8e5m2F32 = op(8)
-  val Nvfp4F32     = op(9)
-  val Mxfp4F32     = op(10)
-  val Fp8e4m3F32   = op(11)
-  val Fp8e5m2F32   = op(12)
-  val Mxfp6e3m2F32 = op(13)
-  val Mxfp6e2m3F32 = op(14)
-  val I4I4I32      = op(15)
-  val I4U4I32      = op(16)
-  val U4I4I32      = op(17)
-  val U4U4I32      = op(18)
-  val Mxint4F32    = op(19)
-
-  def isMxfp8OrFp6(opcode: UInt, config: CuteFpeConfig): Bool =
-    (config.enableMxfp8Fp32.B && (opcode === Mxfp8e4m3F32 || opcode === Mxfp8e5m2F32)) ||
-      opcode === Mxfp6e3m2F32 || opcode === Mxfp6e2m3F32
-
-  def isMxIntFp4(opcode: UInt, config: CuteFpeConfig): Bool =
-    (config.enableNvfp4Fp32.B && opcode === Nvfp4F32) ||
-      (config.enableMxfp4Fp32.B && opcode === Mxfp4F32) || opcode === Mxint4F32
-
-  def requiresScale(opcode: UInt, config: CuteFpeConfig): Bool =
-    isMxfp8OrFp6(opcode, config) || isMxIntFp4(opcode, config)
+  val Int8 = Set(I8I8I32, I8U8I32, U8I8I32, U8U8I32)
+  val Int4 = Set(I4I4I32, I4U4I32, U4I4I32, U4U4I32)
+  val Fp8 = Set(Fp8e4m3F32, Fp8e5m2F32)
+  val MxFp8 = Set(Mxfp8e4m3F32, Mxfp8e5m2F32)
+  val MxFp6 = Set(Mxfp6e3m2F32, Mxfp6e2m3F32)
+  val HighFloat = Set(F16F16F32, BF16BF16F32, TF32TF32F32)
+  val Block4 = Set(Nvfp4F32, Mxfp4F32, Mxint4F32)
+  val Scaled = MxFp8 ++ MxFp6 ++ Block4
+  val Default = Int8 ++ Fp8 + BF16BF16F32
 }
+
+trait FpeWireCodes {
+  final val ComputeTypeBitWidth = FpeOp.Width
+  final def ComputeTypeUndef: UInt = FpeOp.Invalid.U(FpeOp.Width.W)
+  final def I8I8I32: UInt = FpeOp.I8I8I32.id.U(FpeOp.Width.W)
+  final def F16F16F32: UInt = FpeOp.F16F16F32.id.U(FpeOp.Width.W)
+  final def BF16BF16F32: UInt = FpeOp.BF16BF16F32.id.U(FpeOp.Width.W)
+  final def TF32TF32F32: UInt = FpeOp.TF32TF32F32.id.U(FpeOp.Width.W)
+  final def I8U8I32: UInt = FpeOp.I8U8I32.id.U(FpeOp.Width.W)
+  final def U8I8I32: UInt = FpeOp.U8I8I32.id.U(FpeOp.Width.W)
+  final def U8U8I32: UInt = FpeOp.U8U8I32.id.U(FpeOp.Width.W)
+  final def Mxfp8e4m3F32: UInt = FpeOp.Mxfp8e4m3F32.id.U(FpeOp.Width.W)
+  final def Mxfp8e5m2F32: UInt = FpeOp.Mxfp8e5m2F32.id.U(FpeOp.Width.W)
+  final def Nvfp4F32: UInt = FpeOp.Nvfp4F32.id.U(FpeOp.Width.W)
+  final def Mxfp4F32: UInt = FpeOp.Mxfp4F32.id.U(FpeOp.Width.W)
+  final def Fp8e4m3F32: UInt = FpeOp.Fp8e4m3F32.id.U(FpeOp.Width.W)
+  final def Fp8e5m2F32: UInt = FpeOp.Fp8e5m2F32.id.U(FpeOp.Width.W)
+  final def Mxfp6e3m2F32: UInt = FpeOp.Mxfp6e3m2F32.id.U(FpeOp.Width.W)
+  final def Mxfp6e2m3F32: UInt = FpeOp.Mxfp6e2m3F32.id.U(FpeOp.Width.W)
+  final def I4I4I32: UInt = FpeOp.I4I4I32.id.U(FpeOp.Width.W)
+  final def I4U4I32: UInt = FpeOp.I4U4I32.id.U(FpeOp.Width.W)
+  final def U4I4I32: UInt = FpeOp.U4I4I32.id.U(FpeOp.Width.W)
+  final def U4U4I32: UInt = FpeOp.U4U4I32.id.U(FpeOp.Width.W)
+  final def Mxint4F32: UInt = FpeOp.Mxint4F32.id.U(FpeOp.Width.W)
+}
+
+object FReduceComputeType extends FpeWireCodes
 
 /** Common complete decode controls which cross the first two pipeline cuts. */
 class FpeDecodeFlags extends Bundle {
