@@ -148,7 +148,7 @@ class FPipe5Result(implicit p: Parameters) extends CuteFpeBundle {
   private val p4Add0OutNum = 8 / (512 / ReduceWidth)
   private val addNum2 = 4 / (512 / ReduceWidth)
   private val add1Width = 28 + log2Ceil(4) + log2Ceil(2) + log2Ceil(addNum2)
-  private val blockSigWidth = 35 + 10
+  private val blockSigWidth = FpeArithmetic.fp4BlockMagnitudeBits + 1
 
   val signAfterAdd1 = Vec(2, SInt(add1Width.W))
   val blockSigAfterShift = Vec(p4Add0OutNum, SInt(blockSigWidth.W))
@@ -169,7 +169,7 @@ class FPipe6Result(implicit p: Parameters) extends CuteFpeBundle {
   private val p4Add0OutNum = 8 / (512 / ReduceWidth)
   private val addNum2 = 4 / (512 / ReduceWidth)
   private val fp8Width = 28 + log2Ceil(4) + log2Ceil(2) + log2Ceil(addNum2) + 1
-  private val nvSigWidth = 35 + 10 + log2Ceil(p4Add0OutNum) + 1
+  private val nvSigWidth = FpeArithmetic.fp4BlockMagnitudeBits + log2Ceil(p4Add0OutNum) + 2
 
   val signFp8 = SInt(fp8Width.W)
   val nvMxFp4Sig = SInt(nvSigWidth.W)

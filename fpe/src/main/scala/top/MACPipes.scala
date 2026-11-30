@@ -6,6 +6,10 @@ import org.chipsalliance.cde.config._
 
 // Shared fixed-width arithmetic used by the nine FPE pipeline stages.
 object FpeArithmetic {
+  // A 16-element E2M1 block uses 2x integer mantissas (at most 12).
+  // Two E4M3 scale mantissas contribute at most 15 each.
+  val fp4BlockMagnitudeBits = log2Ceil(16 * 12 * 12 * 15 * 15 + 1) + 27
+
   def truncU(value: UInt, width: Int): UInt = value.pad(width)(width - 1, 0)
 
   def truncS(value: SInt, width: Int): SInt =
@@ -325,12 +329,15 @@ class FReduceMACPipe1(implicit p: Parameters) extends CuteFpeModule {
     val bSig = FpeArithmetic.scaleSig(bByte, scaleType)
     val zeroByScale = io.in.flags.mxIntFp4 &&
       (FpeArithmetic.scaleZero(aByte, scaleType) ||
-        FpeArithmetic.scaleZero(bByte, scaleType) || io.in.mxIntFp4AllZero(index))
+        FpeArithmetic.scaleZero(bByte, scaleType))
     val zeroByMxFp86 = if (index < mxFp86GroupNum) io.in.mxFp86AllZero(index) else false.B
     rawExp(index) := Mux(zeroByScale || zeroByMxFp86, 0.U(9.W),
       FpeArithmetic.truncU(aExp.pad(9) + bExp.pad(9), 9))
     rawSig(index) := FpeArithmetic.truncU(aSig * bSig, 8)
-    io.out.scaleExp(index) := Mux(scaleType, rawExp(index), rawExp(index / 2))
+    // NV has one scale per 16 elements. MX shares a scale across two
+    // adjacent blocks. Mask empty blocks only after selecting their scale.
+    val exponent = Mux(scaleType, rawExp(index), rawExp(index / 2))
+    io.out.scaleExp(index) := Mux(io.in.flags.mxIntFp4 && io.in.mxIntFp4AllZero(index), 0.U, exponent)
     io.out.scaleSig(index) := Mux(scaleType, rawSig(index), rawSig(index / 2))
   }
 
@@ -426,8 +433,12 @@ class FReduceMACPipe2(implicit p: Parameters) extends CuteFpeModule {
   io.out.scaleType := io.in.scaleType
   io.out.scaleExp := io.in.scaleExp
   io.out.scaleSig := io.in.scaleSig
-  io.out.scaledEabMax0 := FpeArithmetic.truncS(io.out.eabMax0.pad(10).asSInt +& io.out.scaleExpS0.pad(10), 10)
-  io.out.scaledEabMax1 := FpeArithmetic.truncS(io.out.eabMax1.pad(10).asSInt +& io.out.scaleExpS1.pad(10), 10)
+  // Nonzero floating products have a positive encoded exponent, including
+  // subnormals. An empty block must rank below every finite C.
+  def scaledMaximum(exponent: UInt, scale: SInt): SInt =
+    Mux(exponent.orR, exponent.zext + scale, (-512).S(10.W))
+  io.out.scaledEabMax0 := scaledMaximum(io.out.eabMax0, io.out.scaleExpS0)
+  io.out.scaledEabMax1 := scaledMaximum(io.out.eabMax1, io.out.scaleExpS1)
   for (lane <- 0 until laneNum) {
     val packed = FpeArithmetic.packLane(io.in.partials(lane), io.in.vec8Sign(lane),
       io.in.expE6(lane), io.in.flags)
@@ -610,7 +621,6 @@ class FReduceMACPipe5(implicit p: Parameters) extends CuteFpeModule {
   private val p4Add0OutNum = 8 / (512 / ReduceWidth)
   private val addNum2 = 4 / (512 / ReduceWidth)
   private val add1Width = 28 + log2Ceil(4) + log2Ceil(2) + log2Ceil(addNum2)
-  private val blockSigWidth = 35 + 10
 
   val io = IO(new Bundle {
     val in = Input(new FPipe4Result)
@@ -626,26 +636,14 @@ class FReduceMACPipe5(implicit p: Parameters) extends CuteFpeModule {
     val low13 = io.in.signAfterAdd0(index)(12, 0).asSInt
     val negative = low13 < 0.S
     val magnitude = FpeArithmetic.truncU(Mux(negative, (-low13).asUInt, low13.asUInt), 13)
-    val mxIntBlockSig = Cat(0.U(1.W), magnitude, 0.U(31.W))
-    // The block-scale path forms a 48-bit product alignment and retains the
-    // low 45 bits at this boundary, matching the fixed-width SV assignment.
+    val mxIntBlockSig = magnitude << 31
     val blockSig = if (cuteFpeConfig.enableFp4withsf) {
-      // MX scales carry only an exponent, giving a fixed 8 x 8 mantissa
-      // product. NVFP4 also uses the scale significand.
-      val scaleProduct = if (cuteFpeConfig.enableNvfp4Fp32) {
-        io.in.scaleSig(index) * magnitude
-      } else {
-        magnitude << 6
-      }
-      val fp4BlockSig = FpeArithmetic.truncU(Cat(scaleProduct, 0.U(27.W)), blockSigWidth)
-      Mux(io.in.mxInt4, mxIntBlockSig, fp4BlockSig)
-    } else {
-      mxIntBlockSig
-    }
-    val shifted = FpeArithmetic.truncU(blockSig(43, 0) >> io.in.blockShift(index), 44)
-    val signed = Cat(0.U(1.W), shifted).asSInt
-    io.out.blockSigAfterShift(index) := FpeArithmetic.truncS(
-      Mux(negative, -signed, signed), blockSigWidth)
+      val scaled = if (cuteFpeConfig.enableNvfp4Fp32) io.in.scaleSig(index) * magnitude
+                   else magnitude << 6
+      Mux(io.in.mxInt4, mxIntBlockSig, scaled << 27)
+    } else mxIntBlockSig
+    val aligned = (blockSig >> io.in.blockShift(index)).zext
+    io.out.blockSigAfterShift(index) := Mux(negative, -aligned, aligned)
   }
   io.out.blockMax := io.in.blockMax
   io.out.nvcShift := io.in.nvcShift
@@ -665,7 +663,6 @@ class FReduceMACPipe6(implicit p: Parameters) extends CuteFpeModule {
   private val p4Add0OutNum = 8 / (512 / ReduceWidth)
   private val addNum2 = 4 / (512 / ReduceWidth)
   private val fp8Width = 28 + log2Ceil(4) + log2Ceil(2) + log2Ceil(addNum2) + 1
-  private val nvSigWidth = 35 + 10 + log2Ceil(p4Add0OutNum) + 1
 
   val io = IO(new Bundle {
     val in = Input(new FPipe5Result)
@@ -683,6 +680,7 @@ class FReduceMACPipe6(implicit p: Parameters) extends CuteFpeModule {
   val fp8Sum = FpeArithmetic.sumS(io.in.signAfterAdd1.toSeq, fp8Width)
   val intSum = FpeArithmetic.sumS(io.in.signAfterAdd1.toSeq :+ io.in.cSig.asSInt, fp8Width)
   val fpSum = FpeArithmetic.truncS(fp8Sum +& fp8CSig, fp8Width)
+  val nvSigWidth = io.out.nvMxFp4Sig.getWidth
   val blockSum = FpeArithmetic.sumS(io.in.blockSigAfterShift.toSeq, nvSigWidth)
 
   io.out := 0.U.asTypeOf(io.out)
@@ -702,7 +700,6 @@ class FReduceMACPipe7(implicit p: Parameters) extends CuteFpeModule {
   private val p4Add0OutNum = 8 / (512 / ReduceWidth)
   private val addNum2 = 4 / (512 / ReduceWidth)
   private val fp8Width = 28 + log2Ceil(4) + log2Ceil(2) + log2Ceil(addNum2) + 1
-  private val nvSigWidth = 35 + 10 + log2Ceil(p4Add0OutNum) + 1
 
   val io = IO(new Bundle {
     val in = Input(new FPipe6Result)
@@ -711,6 +708,7 @@ class FReduceMACPipe7(implicit p: Parameters) extends CuteFpeModule {
 
   val fp8Magnitude = FpeArithmetic.truncU(Mux(io.in.signFp8 < 0.S,
     (-io.in.signFp8).asUInt, io.in.signFp8.asUInt), fp8Width - 1)
+  val nvSigWidth = io.in.nvMxFp4Sig.getWidth
   val nvMagnitude = FpeArithmetic.truncU(Mux(io.in.nvMxFp4Sig < 0.S,
     (-io.in.nvMxFp4Sig).asUInt, io.in.nvMxFp4Sig.asUInt), nvSigWidth - 1)
   val fp8Clz = if (p4Add0OutNum == 8) {
@@ -719,8 +717,7 @@ class FReduceMACPipe7(implicit p: Parameters) extends CuteFpeModule {
   } else {
     FpeArithmetic.leadingZeros(fp8Magnitude(31, 0), 32, 6)
   }
-  val p4PadWidth = 16 + 3 - log2Ceil(p4Add0OutNum)
-  val nvClz = FpeArithmetic.leadingZeros(Cat(nvMagnitude, 0.U(p4PadWidth.W)), 64, 7)
+  val nvClz = FpeArithmetic.leadingZeros(nvMagnitude, nvMagnitude.getWidth, 7)
   val fp8SignificantWidth = fp8Width - 1
   val nvSignificantWidth = nvSigWidth - 1
   val fp8Right = fp8SignificantWidth.U > fp8Clz + 26.U
