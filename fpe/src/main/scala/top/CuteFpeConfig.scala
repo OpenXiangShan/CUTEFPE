@@ -1,58 +1,30 @@
 package cute
 
-import chisel3.util.log2Ceil
+import chisel3._
 
-object CuteFpeConfig {
-  // Includes headroom for MXFP8 scaling applied before the input register.
-  val OperandExponentWidth: Int = 10
-  // FP16/TF32 input significands: 10 fraction bits plus the implicit leading bit.
-  val MaxSignificandPrecision: Int = 11
-  val FullProductWidth: Int = 2 * MaxSignificandPrecision + 1
-  // FP32 accumulator significand: 23 fraction bits plus the implicit leading bit.
-  val AccumulatorSignificandPrecision: Int = 24
-  val ProductAlignmentPadding: Int =
-    (AccumulatorSignificandPrecision - 1) - 2 * (MaxSignificandPrecision - 1)
-  val AlignedProductWidth: Int = FullProductWidth + ProductAlignmentPadding
-  val AlignmentShiftWidth: Int = log2Ceil(AlignedProductWidth)
-}
+/** Static set of operations implemented by a PE. Empty sets implement no operations. */
+case class CuteFpeConfig(enabledOps: Set[FpeOp.Value] = FpeOp.Default) {
+  import FpeOp._
 
-case class CuteFpeMultiplierParams(width: Int, useTwosComplement: Boolean, padding: Int) {
-  // Padding restores the floating-point scale; integer products bypass it.
-  def productPadding: Int = 2 * padding
-  // Float products omit constant low zeros; INT8/UINT8 products also fit this width.
-  def productWidth: Int = CuteFpeConfig.FullProductWidth - productPadding
-}
+  def hasAny(ops: Set[FpeOp.Value]): Boolean = enabledOps.exists(ops.contains)
+  def enableInt8Int32: Boolean = hasAny(Int8)
+  def enableFp16Fp32: Boolean = enabledOps(F16F16F32)
+  def enableTf32Fp32: Boolean = enabledOps(TF32TF32F32)
+  def enableNvfp4Fp32: Boolean = enabledOps(Nvfp4F32)
+  def enableFp4withsf: Boolean = enabledOps(Mxfp4F32) || enableNvfp4Fp32
+  def enableScalingFactor: Boolean = hasAny(Scaled)
 
-case class CuteFpeConfig(
-  enableTf32Fp32: Boolean = false,
-  enableFp16Fp32: Boolean = false,
-  enableMxfp4Fp32: Boolean = false,
-  enableMxfp8Fp32: Boolean = false,
-  enableNvfp4Fp32: Boolean = false,
-  enableInt8Int32: Boolean = true
-) {
-  def product0MultiplierParams: CuteFpeMultiplierParams = {
-    // BF16/FP8 are always supported. MXFP8 shares FP8 significands; FP4 has its own path.
-    val precision = Seq(
-      Some(8),
-      Option.when(enableFp16Fp32)(CuteFpeConfig.MaxSignificandPrecision),
-      Option.when(enableTf32Fp32)(CuteFpeConfig.MaxSignificandPrecision)
-    ).flatten.max
-    makeMultiplierParams(precision)
-  }
+  private def decode(code: UInt, ops: Set[FpeOp.Value]): Bool =
+    ops.toSeq.sortBy(_.id)
+      .map(op => code === op.id.U(Width.W)).reduceOption(_ || _).getOrElse(false.B)
 
-  def product1MultiplierParams: CuteFpeMultiplierParams = makeMultiplierParams(4)
+  // Datapath predicates are evaluated only for accepted operations. A single
+  // selected format can therefore remove the opcode mux altogether.
+  def matches(code: UInt, ops: Set[FpeOp.Value]): Bool =
+    if (enabledOps.nonEmpty && enabledOps.subsetOf(ops)) true.B
+    else decode(code, enabledOps.intersect(ops))
 
-  private def makeMultiplierParams(precision: Int): CuteFpeMultiplierParams = {
-    // UINT8 needs eight magnitude bits plus a sign bit in the shared signed multiplier.
-    val magnitudeWidth = if (enableInt8Int32) precision.max(8) else precision
-    CuteFpeMultiplierParams(magnitudeWidth + (if (enableInt8Int32) 1 else 0),
-      useTwosComplement = enableInt8Int32, padding = CuteFpeConfig.MaxSignificandPrecision - magnitudeWidth)
-  }
-
-  def enableScalingFactor: Boolean =
-    enableNvfp4Fp32 || enableMxfp4Fp32 || enableMxfp8Fp32
-
-  def enableFp4withsf: Boolean =
-    enableNvfp4Fp32 || enableMxfp4Fp32
+  def is(code: UInt, ops: FpeOp.Value*): Bool = matches(code, ops.toSet)
+  def accepts(code: UInt): Bool = decode(code, enabledOps)
+  def needsScale(code: UInt): Bool = matches(code, Scaled)
 }

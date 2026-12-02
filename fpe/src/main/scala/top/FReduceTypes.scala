@@ -1,130 +1,116 @@
 package cute
 
 import chisel3._
-import chisel3.util._
-import org.chipsalliance.cde.config._
 
-object FReduceComputeType {
-    val ComputeTypeBitWidth = 4
-    val ComputeTypeUndef = 15.U(ComputeTypeBitWidth.W)
-    val I8I8I32 = 0.U(ComputeTypeBitWidth.W)
-    val F16F16F32 = 1.U(ComputeTypeBitWidth.W)
-    val BF16BF16F32 = 2.U(ComputeTypeBitWidth.W)
-    val TF32TF32F32 = 3.U(ComputeTypeBitWidth.W)
-    val I8U8I32 = 4.U(ComputeTypeBitWidth.W)
-    val U8I8I32 = 5.U(ComputeTypeBitWidth.W)
-    val U8U8I32 = 6.U(ComputeTypeBitWidth.W)
-    val Mxfp8e4m3F32 = 7.U(ComputeTypeBitWidth.W)
-    val Mxfp8e5m2F32 = 8.U(ComputeTypeBitWidth.W)
-    val Nvfp4F32 = 9.U(ComputeTypeBitWidth.W)
-    val Mxfp4F32 = 10.U(ComputeTypeBitWidth.W)
-    val Fp8e4m3F32 = 11.U(ComputeTypeBitWidth.W)
-    val Fp8e5m2F32 = 12.U(ComputeTypeBitWidth.W)
+/** Five-bit internal operation code shared by MatrixTE and the PE. */
+object FpeOp extends Enumeration {
+  val Width = 5
+  val Invalid = 31
+  val I8I8I32 = Value(0x00, "I8I8I32")
+  val I8U8I32 = Value(0x01, "I8U8I32")
+  val U8I8I32 = Value(0x02, "U8I8I32")
+  val U8U8I32 = Value(0x03, "U8U8I32")
+  val I4I4I32 = Value(0x04, "I4I4I32")
+  val I4U4I32 = Value(0x05, "I4U4I32")
+  val U4I4I32 = Value(0x06, "U4I4I32")
+  val U4U4I32 = Value(0x07, "U4U4I32")
+  val Fp8e4m3F32 = Value(0x08, "Fp8e4m3F32")
+  val Fp8e5m2F32 = Value(0x09, "Fp8e5m2F32")
+  val F16F16F32 = Value(0x0c, "F16F16F32")
+  val BF16BF16F32 = Value(0x0d, "BF16BF16F32")
+  val TF32TF32F32 = Value(0x0e, "TF32TF32F32")
+  val Mxfp8e4m3F32 = Value(0x18, "Mxfp8e4m3F32")
+  val Mxfp8e5m2F32 = Value(0x19, "Mxfp8e5m2F32")
+  val Mxfp6e3m2F32 = Value(0x1a, "Mxfp6e3m2F32")
+  val Mxfp6e2m3F32 = Value(0x1b, "Mxfp6e2m3F32")
+  val Mxfp4F32 = Value(0x1c, "Mxfp4F32")
+  val Nvfp4F32 = Value(0x1d, "Nvfp4F32")
+  val Mxint4F32 = Value(0x1e, "Mxint4F32")
 
-    def isInt8(opcode: UInt): Bool =
-        opcode === I8I8I32 || opcode === I8U8I32 || opcode === U8I8I32 || opcode === U8U8I32
+  val Int8 = Set(I8I8I32, I8U8I32, U8I8I32, U8U8I32)
+  val Int4 = Set(I4I4I32, I4U4I32, U4I4I32, U4U4I32)
+  val Fp8 = Set(Fp8e4m3F32, Fp8e5m2F32)
+  val MxFp8 = Set(Mxfp8e4m3F32, Mxfp8e5m2F32)
+  val MxFp6 = Set(Mxfp6e3m2F32, Mxfp6e2m3F32)
+  val HighFloat = Set(F16F16F32, BF16BF16F32, TF32TF32F32)
+  val Block4 = Set(Nvfp4F32, Mxfp4F32, Mxint4F32)
+  val Scaled = MxFp8 ++ MxFp6 ++ Block4
+  val Default = Int8 ++ Fp8 + BF16BF16F32
 }
 
-class RawFloatException extends Bundle {
-    val is_nan = Bool()
-    val is_inf = Bool()
-    val is_zero = Bool()
-  }
-
-  class RawFloat(val expWidth: Int, val precision: Int) extends Bundle {
-    val sign = Bool()
-    val exp = SInt(expWidth.W)
-    val signed_sig = SInt((precision + 1).W)
-    val exception = new RawFloatException
-  }
-
-  object RawFloat {
-    // 不能用于e2m1和e4m3！这两个的异常值定义不同，e2m1没有异常值，e4m3只在0bx1111111时为NAN，指数全一为最大指数，但在这里会被处理成负数
-    def fromUInt(x: UInt, expWidth: Int, pc: Int, E4M3: Boolean = false, E2M1: Boolean = false): RawFloat = {
-      val fp = Wire(new RawFloat(expWidth, pc))
-      val nz =  x(expWidth + pc - 2, pc - 1).orR
-      val sign = x(expWidth + pc - 1)
-      fp.sign := sign
-      val bias = Wire(UInt(expWidth.W))
-      bias := (1.U << (expWidth - 1)) - 1.U //
-      fp.exp := ((x(expWidth + pc - 2, pc - 1) | !nz).asUInt - bias).asSInt
-      val sig = Cat(0.U(1.W), nz, x(pc - 2, 0))
-    //   fp.signed_sig := Mux(sign, -sig.asSInt.pad(pc + 1), sig.asSInt.pad(pc + 1))
-      fp.signed_sig := sig.asSInt
-      // 不能用e4m3
-    //   if (E4M3) {
-    //     fp.exception.is_nan := x(expWidth + pc - 2, 0).andR 
-    //     fp.exception.is_inf := false.B
-    //   }
-    //   else 
-      if (E2M1) {
-        fp.exception.is_nan := false.B
-        fp.exception.is_inf := false.B
-      }
-      else {
-        fp.exception.is_nan := x(expWidth + pc - 2, pc - 1).andR && x(pc - 2, 0).orR
-        fp.exception.is_inf := x(expWidth + pc - 2, pc - 1).andR && !x(pc - 2, 0).orR
-      }
-      fp.exception.is_zero := !x(expWidth + pc - 2, 0).orR
-      fp
-    }
-
-    // e4m3单独处理，在计算时用5位表示exp
-    def frome4m3(x: UInt): RawFloat = {
-        val fp = Wire(new RawFloat(5, 4))
-        val nz =  x(4 + 4 - 2, 4 - 1).orR
-        val sign = x(4 + 4 - 1)
-        fp.sign := sign
-        val bias = Wire(UInt(5.W))
-        bias := (1.U << (4 - 1)) - 1.U //
-        fp.exp := ((x(4 + 4 - 2, 4 - 1) | !nz).asUInt.pad(5) - bias).asSInt
-        val sig = Cat(0.U(1.W), nz, x(4 - 2, 0))
-        //   fp.signed_sig := Mux(sign, -sig.asSInt.pad(pc + 1), sig.asSInt.pad(pc + 1))
-        fp.signed_sig := sig.asSInt
-
-        fp.exception.is_nan := x(4 + 4 - 2, 0).andR 
-        fp.exception.is_inf := false.B
-        fp.exception.is_zero := !x(4 + 4 - 2, 0).orR
-        fp
-    }
+trait FpeWireCodes {
+  final val ComputeTypeBitWidth = FpeOp.Width
+  final def ComputeTypeUndef: UInt = FpeOp.Invalid.U(FpeOp.Width.W)
+  final def I8I8I32: UInt = FpeOp.I8I8I32.id.U(FpeOp.Width.W)
+  final def F16F16F32: UInt = FpeOp.F16F16F32.id.U(FpeOp.Width.W)
+  final def BF16BF16F32: UInt = FpeOp.BF16BF16F32.id.U(FpeOp.Width.W)
+  final def TF32TF32F32: UInt = FpeOp.TF32TF32F32.id.U(FpeOp.Width.W)
+  final def I8U8I32: UInt = FpeOp.I8U8I32.id.U(FpeOp.Width.W)
+  final def U8I8I32: UInt = FpeOp.U8I8I32.id.U(FpeOp.Width.W)
+  final def U8U8I32: UInt = FpeOp.U8U8I32.id.U(FpeOp.Width.W)
+  final def Mxfp8e4m3F32: UInt = FpeOp.Mxfp8e4m3F32.id.U(FpeOp.Width.W)
+  final def Mxfp8e5m2F32: UInt = FpeOp.Mxfp8e5m2F32.id.U(FpeOp.Width.W)
+  final def Nvfp4F32: UInt = FpeOp.Nvfp4F32.id.U(FpeOp.Width.W)
+  final def Mxfp4F32: UInt = FpeOp.Mxfp4F32.id.U(FpeOp.Width.W)
+  final def Fp8e4m3F32: UInt = FpeOp.Fp8e4m3F32.id.U(FpeOp.Width.W)
+  final def Fp8e5m2F32: UInt = FpeOp.Fp8e5m2F32.id.U(FpeOp.Width.W)
+  final def Mxfp6e3m2F32: UInt = FpeOp.Mxfp6e3m2F32.id.U(FpeOp.Width.W)
+  final def Mxfp6e2m3F32: UInt = FpeOp.Mxfp6e2m3F32.id.U(FpeOp.Width.W)
+  final def I4I4I32: UInt = FpeOp.I4I4I32.id.U(FpeOp.Width.W)
+  final def I4U4I32: UInt = FpeOp.I4U4I32.id.U(FpeOp.Width.W)
+  final def U4I4I32: UInt = FpeOp.U4I4I32.id.U(FpeOp.Width.W)
+  final def U4U4I32: UInt = FpeOp.U4U4I32.id.U(FpeOp.Width.W)
+  final def Mxint4F32: UInt = FpeOp.Mxint4F32.id.U(FpeOp.Width.W)
 }
 
-// Transform FP4 to fixed point for accumulation
-class FP4toint(implicit p: Parameters) extends CuteFpeModule {
-    // Output format is xxxx.x
-    // For example, 00001 represents 0.5
-    val io = IO(new Bundle{
-        val in = Input(UInt(4.W))
-        val out = Output(SInt(5.W))
-    })
+object FReduceComputeType extends FpeWireCodes
 
-    val sign = io.in(3)
-    val exp = io.in(2, 1)
-    val mantissa = io.in(0)
-    val nz = exp.orR
-    val sig = Cat(0.U(3.W), nz, mantissa).asSInt // 5位无符号数
-    val unsignedSig = Wire(SInt(5.W))
-
-    when(exp === 2.U){
-        unsignedSig := sig << 1.U
-    }.elsewhen(exp === 3.U){
-        unsignedSig := sig << 2.U
-    }.otherwise{
-        unsignedSig := sig
-    }
-
-    io.out := Mux(sign, -unsignedSig.asSInt, unsignedSig.asSInt)
+/** Common complete decode controls which cross the first two pipeline cuts. */
+class FpeDecodeFlags extends Bundle {
+  val highPrecision = Bool()
+  val lowPrecision = Bool()
+  val mxNvFp4 = Bool()
+  val int8 = Bool()
+  val int4 = Bool()
+  val mxInt4 = Bool()
+  val intFp4 = Bool()
+  val mxIntFp4 = Bool()
 }
 
-class CLZ(len: Int)(implicit p: Parameters) extends CuteFpeModule {
+/** Decoded one-side 32-bit lane fields before the complete multiplier selection. */
+class FpeOperandDecode extends Bundle {
+  val v8 = Vec(2, UInt(8.W))
+  val v4 = Vec(2, UInt(4.W))
+  val expE5 = Vec(4, UInt(5.W))
+  val zero = Vec(4, Bool())
+  val sign = UInt(8.W)
+  val nzE5 = UInt(4.W)
+  val nzE3 = UInt(4.W)
+}
 
-  val inWidth = len
-  val outWidth = (inWidth - 1).U.getWidth
+/** Complete decoded result for one 32-bit A/B lane pair. */
+class FpeLaneDecode extends Bundle {
+  val a8 = Vec(2, UInt(8.W))
+  val a4 = Vec(2, UInt(4.W))
+  val b4 = Vec(2, UInt(4.W))
+  val b8 = Vec(2, UInt(8.W))
+  val expE6 = Vec(4, UInt(6.W))
+  val sign = UInt(8.W)
+  val nan = Bool()
+  val pInf = Bool()
+  val nInf = Bool()
+  val mxIntFp4AllZero = Bool()
+  val mxFp86AllZero = Bool()
+}
 
-  val io = IO(new Bundle() {
-    val in = Input(UInt(inWidth.W))
-    val out = Output(UInt(outWidth.W))
-  })
+/** One 32-bit lane after the complete mantissa product packing stage. */
+class FpeMulResult extends Bundle {
+  val product = Vec(2, UInt(22.W))
+  val expE6 = Vec(4, UInt(6.W))
+}
 
-  io.out := PriorityEncoder(io.in.asBools.reverse)
+class FpeExceptionVector extends Bundle {
+  val nan = UInt(4.W)
+  val inf = UInt(4.W)
+  val zero = UInt(4.W)
 }

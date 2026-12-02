@@ -153,7 +153,9 @@ int check_sim(DataFile* df, int bitsize, int dtype, Vtop* top, int cycles, int t
         top->io_BScale_valid = 1;
         top->io_CAdd_valid = 1;
         top->io_DResult_ready = 1;
-        top->io_opcode = dtype;
+        // Input files retain their original format indices.
+        static constexpr unsigned opcodes[] = {0, 12, 13, 14, 1, 2, 3, 24, 25, 29, 28, 8, 9};
+        top->io_opcode = opcodes[dtype];
 
         // top->io_AVector_bits = *(uint32_t *)a;
         // top->io_BVector_bits = *(uint32_t *)b;

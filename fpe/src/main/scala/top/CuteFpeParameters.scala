@@ -24,7 +24,7 @@ trait CuteFpeParameters {
 }
 
 object DefaultCuteFpeParameters extends CuteFpeParameters {
-  def cuteFpeConfig: CuteFpeConfig = CuteFpeConfig()
+  def cuteFpeConfig: CuteFpeConfig = CuteFpeConfig(FpeOp.values.toSet)
 
   def ReduceWidth: Int = 512
   def ResultWidth: Int = 32
