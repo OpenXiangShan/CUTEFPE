@@ -1,6 +1,7 @@
 package cute
 
 import chisel3._
+import chisel3.experimental.hierarchy.{instantiable, public}
 import chisel3.util._
 import org.chipsalliance.cde.config._
 
@@ -181,10 +182,11 @@ class FReduceCore(implicit p: Parameters) extends CuteFpeModule {
 }
 
 /** MatrixTE entry point with the established optional Scale-port convention. */
+@instantiable
 class FReducePE(implicit p: Parameters) extends CuteFpeModule {
   private val scaleBusWidth = ReduceWidth / MinDataTypeWidth / MinGroupSize * ScaleElementWidth
 
-  val io = IO(new Bundle {
+  @public val io = IO(new Bundle {
     val AVector = Flipped(DecoupledIO(UInt(ReduceWidth.W)))
     val BVector = Flipped(DecoupledIO(UInt(ReduceWidth.W)))
     val CAdd = Flipped(DecoupledIO(UInt(ResultWidth.W)))
